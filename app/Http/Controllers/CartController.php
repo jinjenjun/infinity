@@ -45,6 +45,10 @@ class CartController extends Controller
         $item = $cart->items()->where('product_id', $product->id)->first();
 
         if ($item) {
+            $newQuantity = $item->quantity + $request->quantity;
+            if ($product->stock < $newQuantity) {
+                return back()->withErrors(['quantity' => '庫存不足']);
+            }
             $item->increment('quantity', $request->quantity);
         } else {
             $cart->items()->create([
@@ -64,6 +68,9 @@ class CartController extends Controller
             'quantity' => 'required|integer|min:1',
         ]);
 
+        $cart = $this->getOrCreateCart();
+        abort_if($item->cart_id !== $cart->id, 403);
+
         $item->update(['quantity' => $request->quantity]);
 
         return back()->with('success', '已更新數量');
@@ -72,6 +79,9 @@ class CartController extends Controller
     // 刪除項目
     public function remove(CartItem $item)
     {
+        $cart = $this->getOrCreateCart();
+        abort_if($item->cart_id !== $cart->id, 403);
+
         $item->delete();
 
         return back()->with('success', '已移除商品');

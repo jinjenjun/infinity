@@ -6,6 +6,7 @@ use App\Models\Cart;
 use App\Models\Order;
 use App\Models\OrderItem;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class CheckoutController extends Controller
@@ -51,34 +52,41 @@ class CheckoutController extends Controller
 
         $total = $cart->items->sum(fn($item) => $item->price * $item->quantity);
 
-        // 建立訂單
-        $order = Order::create([
-            'user_id'           => auth()->id(),
-            'order_number'      => Order::generateOrderNumber(),
-            'status'            => 'pending',
-            'total'             => $total,
-            'recipient_name'    => $request->recipient_name,
-            'recipient_phone'   => $request->recipient_phone,
-            'recipient_address' => $request->recipient_address,
-            'payment_method'    => 'credit_card',
-        ]);
-
-        // 建立訂單明細
-        foreach ($cart->items as $item) {
-            OrderItem::create([
-                'order_id'     => $order->id,
-                'product_id'   => $item->product_id,
-                'product_name' => $item->product->name,
-                'price'        => $item->price,
-                'quantity'     => $item->quantity,
+        $order = DB::transaction(function () use ($cart, $request, $total) {
+            $order = Order::create([
+                'user_id'           => auth()->id(),
+                'order_number'      => Order::generateOrderNumber(),
+                'status'            => 'pending',
+                'total'             => $total,
+                'recipient_name'    => $request->recipient_name,
+                'recipient_phone'   => $request->recipient_phone,
+                'recipient_address' => $request->recipient_address,
+                'payment_method'    => 'credit_card',
             ]);
 
-            // 扣庫存
-            $item->product->decrement('stock', $item->quantity);
-        }
+            foreach ($cart->items as $item) {
+                // 鎖定並重新讀取庫存，防止競態條件
+                $product = $item->product()->lockForUpdate()->first();
 
-        // 購物車標記為已結帳
-        $cart->update(['status' => 'checked_out']);
+                if ($product->stock < $item->quantity) {
+                    throw new \Exception("商品「{$product->name}」庫存不足");
+                }
+
+                OrderItem::create([
+                    'order_id'     => $order->id,
+                    'product_id'   => $item->product_id,
+                    'product_name' => $product->name,
+                    'price'        => $item->price,
+                    'quantity'     => $item->quantity,
+                ]);
+
+                $product->decrement('stock', $item->quantity);
+            }
+
+            $cart->update(['status' => 'checked_out']);
+
+            return $order;
+        });
 
         // 導向綠界付款（下一步串接）
         return redirect()->route('checkout.success', $order);
@@ -87,6 +95,10 @@ class CheckoutController extends Controller
     // 訂單完成頁面
     public function success(Order $order)
     {
+        if ($order->user_id !== auth()->id()) {
+            abort(403);
+        }
+
         $order->load('items');
 
         return Inertia::render('Checkout/Success', [
